@@ -5,4 +5,4 @@ logs/
 db.sqlite3
 Agents.log
 Agents.md
-.gitigore
+.gitignore
