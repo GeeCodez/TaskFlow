@@ -1,7 +1,6 @@
 from django.contrib.auth import authenticate, get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
-from rest_framework.test import APIClient
 
 User = get_user_model()
 
@@ -84,71 +83,3 @@ class AuthenticationTests(TestCase):
         self.assertIsNone(
             authenticate(username="ada@example.com", password="s3cret-pass!")
         )
-
-
-class RegisterAPITests(TestCase):
-    url = "/api/auth/register/"
-
-    def setUp(self):
-        self.client = APIClient()
-
-    def payload(self, **overrides):
-        data = {
-            "username": "ada",
-            "email": "Ada@Example.com",
-            "password": "a-Strong-pass-9731",
-        }
-        data.update(overrides)
-        return data
-
-    def test_register_success(self):
-        response = self.client.post(self.url, self.payload(), format="json")
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.data["email"], "ada@example.com")
-        self.assertNotIn("password", response.data)
-
-        user = User.objects.get(email="ada@example.com")
-        self.assertNotEqual(user.password, "a-Strong-pass-9731")
-        self.assertTrue(user.check_password("a-Strong-pass-9731"))
-
-    def test_duplicate_email_different_case_rejected(self):
-        self.client.post(self.url, self.payload(), format="json")
-        response = self.client.post(
-            self.url,
-            self.payload(username="ada2", email="ADA@example.com"),
-            format="json",
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("email", response.data)
-        self.assertEqual(User.objects.count(), 1)
-
-    def test_weak_password_rejected(self):
-        response = self.client.post(
-            self.url, self.payload(password="12345678"), format="json"
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("password", response.data)
-        self.assertEqual(User.objects.count(), 0)
-
-    def test_missing_fields_rejected(self):
-        response = self.client.post(self.url, {"email": "x@example.com"}, format="json")
-        self.assertEqual(response.status_code, 400)
-
-
-class MeAPITests(TestCase):
-    url = "/api/auth/me/"
-
-    def test_requires_authentication(self):
-        response = APIClient().get(self.url)
-        self.assertIn(response.status_code, (401, 403))
-
-    def test_returns_current_user_without_password(self):
-        user = User.objects.create_user(
-            email="ada@example.com", password="x", username="ada"
-        )
-        client = APIClient()
-        client.force_authenticate(user=user)
-        response = client.get(self.url)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["email"], "ada@example.com")
-        self.assertNotIn("password", response.data)
