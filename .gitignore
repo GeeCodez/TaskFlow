@@ -1,8 +1,0 @@
-.env
-migrations/
-__pycache__/
-logs/
-db.sqlite3
-Agents.log
-Agents.md
-.gitignore
