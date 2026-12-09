@@ -1,0 +1,45 @@
+# TaskFlow
+
+TaskFlow is a multi-organization task management platform built with Django
+and Django REST Framework. It gives organizations a centralized place to
+manage projects, assign work, collaborate on tasks, and track progress from
+creation to completion.
+
+Unlike a basic to-do app, TaskFlow is designed for teams: multiple
+organizations operate independently, projects have their own roles and
+members, and tasks support a submission-and-review workflow.
+
+## Features
+
+- **User management** — email-based registration and JWT authentication
+- **Organizations** — each org manages its own members, admins, and projects
+- **Projects** — scoped to an organization, with project-level roles
+  (Project Manager, Developer, Reviewer)
+- **Tasks** — title, description, priority, status, due date, and multiple
+  assignees for collaboration
+- **Review workflow** — submit completed work, request revisions, resubmit,
+  and preserve review history
+- **Notifications & activity tracking** — alerts for assignments, submissions,
+  and reviews, plus an audit trail of key actions
+
+## Tech Stack
+
+- Python
+- Django 6.1
+- Django REST Framework
+- djangorestframework-simplejwt
+- SQLite (development)
+
+## Project Status
+
+Under active development. User management and authentication are in place;
+organizations, projects, tasks, and review workflows are next.
+
+## Repository Layout
+
+```
+├── manage.py
+├── config/          # Django project settings & URL configuration
+└── apps/
+    └── accounts/    # Users, registration, and authentication
+```
