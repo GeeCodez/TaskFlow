@@ -1,11 +1,11 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
-
+from apps.projects.services import BULK_ADD_MAX
 from .models import Project, ProjectMembership, ProjectRole, ProjectStatus
 
 User = get_user_model()
 
-BULK_ADD_MAX = 20
+BULK_ADD_MAX = BULK_ADD_MAX  # using the same constant from services for consistency
 
 
 def _validate_project_name(value, organization_id, exclude_id=None):

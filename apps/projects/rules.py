@@ -3,6 +3,7 @@ from django.db.models import Q
 from apps.organizations.models import OrganizationRole
 from apps.organizations.utils import get_active_org_membership, require_active_org_member
 
+from .exceptions import ProjectValidationError
 from .models import Project, ProjectMembership, ProjectRole
 
 
@@ -50,6 +51,12 @@ def can_assign_manager_role(project, user):
     return is_project_owner(project, user)
 
 
+def require_project_membership(project, membership):
+    """Raise if membership does not belong to the given project."""
+    if membership.project_id != project.pk:
+        raise ProjectValidationError("This membership does not belong to this project.")
+
+
 # Queryset builder
 
 def project_queryset_for_user(organization, user, scope="all"):
@@ -58,7 +65,7 @@ def project_queryset_for_user(organization, user, scope="all"):
     scope='mine' — only projects where the user has an active membership.
     """
     if scope not in ("all", "mine"):
-        raise ValueError("scope must be 'all' or 'mine'.")
+        raise ProjectValidationError("scope must be 'all' or 'mine'.")
 
     org_membership = get_active_org_membership(organization, user)
     if org_membership is None:

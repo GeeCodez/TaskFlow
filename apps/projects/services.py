@@ -3,16 +3,22 @@ from django.db import transaction
 from apps.organizations.models import OrganizationRole
 from apps.organizations.utils import require_active_organization
 
+from .exceptions import ProjectNotFound, ProjectPermissionDenied, ProjectValidationError
 from .models import Project, ProjectMembership, ProjectRole, ProjectStatus
 from .rules import (
     can_assign_manager_role,
     can_manage_members,
+    can_view_project,
     get_active_org_membership,
     get_active_project_membership,
     is_project_owner,
     is_project_manager,
+    project_queryset_for_user,
     require_active_org_member,
+    require_project_membership,
 )
+
+MAX_BULK_ADD_MEMBERS = 20
 
 
 def _require_active_org(organization):
@@ -20,9 +26,8 @@ def _require_active_org(organization):
 
 
 def _require_not_archived(project):
-    """Prevent operations on projects if the project is archived."""
     if project.status == ProjectStatus.ARCHIVED:
-        raise ValueError("This project is archived and cannot be modified.")
+        raise ProjectValidationError("This project is archived and cannot be modified.")
 
 
 # ---------------------------------------------------------------------------
@@ -35,9 +40,9 @@ def create_project(*, organization, name, description="", creator):
 
     org_membership = get_active_org_membership(organization, creator)
     if org_membership is None:
-        raise ValueError("You must be an active member of this organization.")
+        raise ProjectPermissionDenied("You must be an active member of this organization.")
     if org_membership.role not in (OrganizationRole.OWNER, OrganizationRole.ADMIN):
-        raise ValueError("You do not have permission to create projects.")
+        raise ProjectPermissionDenied("You do not have permission to create projects.")
 
     project = Project.objects.create(
         organization=organization,
@@ -55,12 +60,20 @@ def create_project(*, organization, name, description="", creator):
     return project
 
 
+def get_project_detail(*, project, actor):
+    if not can_view_project(project, actor):
+        raise ProjectNotFound("Project not found.")
+    return project
+
+
+def list_projects(*, organization, actor, scope="all"):
+    try:
+        return project_queryset_for_user(organization, actor, scope=scope)
+    except ValueError as exc:
+        raise ProjectValidationError(str(exc)) from exc
+
+
 def update_project(*, project, actor, fields):
-    """
-    fields: dict of the fields the client wants to change.
-    Project Owner may update name, description, status, is_visible_to_org_admins.
-    PROJECT_MANAGER may update status only (not while archived, and cannot restore).
-    """
     if not fields:
         return project
 
@@ -70,18 +83,18 @@ def update_project(*, project, actor, fields):
     manager = is_project_manager(project, actor)
 
     if not owner and not manager:
-        raise ValueError("You do not have permission to update this project.")
+        raise ProjectPermissionDenied("You do not have permission to update this project.")
 
     restricted = set(fields.keys()) - {"status"}
     if not owner and restricted:
-        raise ValueError("You do not have permission to update those fields.")
+        raise ProjectPermissionDenied("You do not have permission to update those fields.")
 
     if project.status == ProjectStatus.ARCHIVED:
         if not owner:
-            raise ValueError("Only the project owner can edit an archived project.")
+            raise ProjectPermissionDenied("Only the project owner can edit an archived project.")
         non_status = set(fields.keys()) - {"status"}
         if non_status:
-            raise ValueError("Archived projects can only have their status changed.")
+            raise ProjectValidationError("Archived projects can only have their status changed.")
 
     update_fields = []
     if "name" in fields:
@@ -112,31 +125,42 @@ def _create_or_reactivate(*, project, user, role, added_by):
     existing = ProjectMembership.objects.filter(project=project, user=user).first()
     if existing:
         if existing.is_active:
-            return existing, "already_active"
+            return existing, "already_active", existing.role != role
         existing.is_active = True
         existing.role = role
         existing.added_by = added_by
         existing.save(update_fields=["is_active", "role", "added_by"])
-        return existing, "reactivated"
+        return existing, "reactivated", False
     membership = ProjectMembership.objects.create(
         project=project, user=user, role=role, added_by=added_by
     )
-    return membership, "added"
+    return membership, "added", False
 
 
+def list_project_members(*, project, actor):
+    if not can_view_project(project, actor):
+        raise ProjectNotFound("Project not found.")
+    return ProjectMembership.objects.filter(
+        project=project, is_active=True
+    ).select_related("user")
+
+
+@transaction.atomic
 def add_project_member(*, project, actor, user, role=ProjectRole.MEMBER):
     _require_active_org(project.organization)
     _require_not_archived(project)
 
     if not can_manage_members(project, actor):
-        raise ValueError("You do not have permission to add members.")
+        raise ProjectPermissionDenied("You do not have permission to add members.")
 
     if role == ProjectRole.PROJECT_MANAGER and not can_assign_manager_role(project, actor):
-        raise ValueError("You do not have permission to assign the project manager role.")
+        raise ProjectPermissionDenied("You do not have permission to assign the project manager role.")
 
     require_active_org_member(project.organization, user)
 
-    membership, _ = _create_or_reactivate(project=project, user=user, role=role, added_by=actor)
+    Project.objects.select_for_update().get(pk=project.pk)
+    membership, _, role_ignored = _create_or_reactivate(project=project, user=user, role=role, added_by=actor)
+    membership.role_was_ignored = role_ignored
     return membership
 
 
@@ -146,22 +170,39 @@ def bulk_add_project_members(*, project, actor, users, role=ProjectRole.MEMBER):
     _require_not_archived(project)
 
     if not can_manage_members(project, actor):
-        raise ValueError("You do not have permission to add members.")
+        raise ProjectPermissionDenied("You do not have permission to add members.")
 
     if role == ProjectRole.PROJECT_MANAGER and not can_assign_manager_role(project, actor):
-        raise ValueError("You do not have permission to assign the project manager role.")
+        raise ProjectPermissionDenied("You do not have permission to assign the project manager role.")
 
-    # Validate all users are active org members before writing anything
-    ineligible = []
+    # Service-layer deduplication (serializer also deduplicates, but services must be self-contained)
+    seen = set()
+    unique_users = []
     for user in users:
-        if get_active_org_membership(project.organization, user) is None:
-            ineligible.append(str(user.pk))
+        if user.pk not in seen:
+            seen.add(user.pk)
+            unique_users.append(user)
+
+    if not unique_users or len(unique_users) > MAX_BULK_ADD_MEMBERS:
+        raise ProjectValidationError(
+            f"Batch must contain between 1 and {MAX_BULK_ADD_MEMBERS} users."
+        )
+
+    ineligible = [
+        str(u.pk)
+        for u in unique_users
+        if get_active_org_membership(project.organization, u) is None
+    ]
     if ineligible:
-        raise ValueError(f"The following users are not active members of this organization: {', '.join(ineligible)}")
+        raise ProjectValidationError(
+            f"The following users are not active members of this organization: {', '.join(ineligible)}"
+        )
+
+    Project.objects.select_for_update().get(pk=project.pk)
 
     result = {"added": [], "reactivated": [], "already_active": []}
-    for user in users:
-        _, status = _create_or_reactivate(project=project, user=user, role=role, added_by=actor)
+    for user in unique_users:
+        _, status, _ = _create_or_reactivate(project=project, user=user, role=role, added_by=actor)
         result[status].append(str(user.pk))
 
     return result
@@ -171,21 +212,22 @@ def change_project_member_role(*, project, actor, membership, new_role):
     _require_active_org(project.organization)
     _require_not_archived(project)
 
-    if not membership.is_active:
-        raise ValueError("This membership is no longer active.")
+    require_project_membership(project, membership)
 
-    target_user = membership.user
-    if is_project_owner(project, target_user):
-        raise ValueError("You cannot change the project owner's role.")
+    if not membership.is_active:
+        raise ProjectValidationError("This membership is no longer active.")
+
+    if is_project_owner(project, membership.user):
+        raise ProjectPermissionDenied("You cannot change the project owner's role.")
 
     if new_role == ProjectRole.PROJECT_MANAGER:
         if not can_assign_manager_role(project, actor):
-            raise ValueError("You do not have permission to assign the project manager role.")
+            raise ProjectPermissionDenied("You do not have permission to assign the project manager role.")
     else:
         if not can_manage_members(project, actor):
-            raise ValueError("You do not have permission to change member roles.")
+            raise ProjectPermissionDenied("You do not have permission to change member roles.")
         if not is_project_owner(project, actor) and membership.role == ProjectRole.PROJECT_MANAGER:
-            raise ValueError("You do not have permission to change a project manager's role.")
+            raise ProjectPermissionDenied("You do not have permission to change a project manager's role.")
 
     membership.role = new_role
     membership.save(update_fields=["role"])
@@ -196,17 +238,19 @@ def remove_project_member(*, project, actor, membership):
     _require_active_org(project.organization)
     _require_not_archived(project)
 
+    require_project_membership(project, membership)
+
     if not membership.is_active:
-        raise ValueError("This member has already been removed.")
+        raise ProjectValidationError("This member has already been removed.")
 
     if is_project_owner(project, membership.user):
-        raise ValueError("You cannot remove the project owner.")
+        raise ProjectPermissionDenied("You cannot remove the project owner.")
 
     if not can_manage_members(project, actor):
-        raise ValueError("You do not have permission to remove members.")
+        raise ProjectPermissionDenied("You do not have permission to remove members.")
 
     if not is_project_owner(project, actor) and membership.role == ProjectRole.PROJECT_MANAGER:
-        raise ValueError("You do not have permission to remove a project manager.")
+        raise ProjectPermissionDenied("You do not have permission to remove a project manager.")
 
     membership.is_active = False
     membership.save(update_fields=["is_active"])

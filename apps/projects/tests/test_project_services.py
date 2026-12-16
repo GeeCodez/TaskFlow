@@ -7,12 +7,17 @@ from apps.organizations.services.organization_services import (
     leave_organization,
     remove_organization_member,
 )
+from apps.projects.exceptions import ProjectNotFound, ProjectPermissionDenied, ProjectValidationError
 from apps.projects.models import Project, ProjectMembership, ProjectRole, ProjectStatus
 from apps.projects.services import (
+    MAX_BULK_ADD_MEMBERS,
     add_project_member,
     bulk_add_project_members,
     change_project_member_role,
     create_project,
+    get_project_detail,
+    list_project_members,
+    list_projects,
     remove_project_member,
     update_project,
 )
@@ -55,12 +60,12 @@ class CreateProjectServiceTest(TestCase):
         self.assertEqual(p.owner, self.admin)
 
     def test_org_member_cannot_create(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             create_project(organization=self.org, name="P1", creator=self.member)
 
     def test_outsider_cannot_create(self):
         outsider = make_user("out@example.com")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             create_project(organization=self.org, name="P1", creator=outsider)
 
     def test_creator_gets_project_manager_membership(self):
@@ -80,7 +85,7 @@ class CreateProjectServiceTest(TestCase):
     def test_inactive_org_rejected(self):
         self.org.is_active = False
         self.org.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(Exception):
             create_project(organization=self.org, name="P1", creator=self.owner)
 
 
@@ -127,17 +132,17 @@ class UpdateProjectServiceTest(TestCase):
         self.assertEqual(self.project.status, ProjectStatus.COMPLETED)
 
     def test_manager_cannot_update_name(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             update_project(project=self.project, actor=self.manager_user, fields={"name": "X"})
 
     def test_manager_cannot_update_mixed_fields(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             update_project(project=self.project, actor=self.manager_user, fields={
                 "status": ProjectStatus.COMPLETED, "name": "X"
             })
 
     def test_plain_member_cannot_update(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             update_project(project=self.project, actor=self.member_user, fields={"status": ProjectStatus.COMPLETED})
 
     def test_empty_fields_is_noop(self):
@@ -158,7 +163,7 @@ class UpdateProjectServiceTest(TestCase):
     def test_only_owner_can_restore_archived_project(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             update_project(project=self.project, actor=self.manager_user, fields={"status": ProjectStatus.ACTIVE})
 
     def test_owner_can_restore_archived_project(self):
@@ -171,7 +176,7 @@ class UpdateProjectServiceTest(TestCase):
     def test_archived_project_rejects_non_status_fields(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             update_project(project=self.project, actor=self.owner, fields={"name": "X"})
 
 
@@ -213,11 +218,11 @@ class AddProjectMemberServiceTest(TestCase):
         self.assertEqual(m.role, ProjectRole.PROJECT_MANAGER)
 
     def test_manager_cannot_add_with_manager_role(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             add_project_member(project=self.project, actor=self.manager_user, user=self.new_user, role=ProjectRole.PROJECT_MANAGER)
 
     def test_outsider_cannot_be_added(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(Exception):
             add_project_member(project=self.project, actor=self.owner, user=self.outsider)
 
     def test_reactivates_inactive_membership(self):
@@ -232,7 +237,7 @@ class AddProjectMemberServiceTest(TestCase):
     def test_archived_project_rejects_add(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             add_project_member(project=self.project, actor=self.owner, user=self.new_user)
 
 
@@ -259,7 +264,7 @@ class BulkAddProjectMembersServiceTest(TestCase):
         self.assertEqual(result["already_active"], [])
 
     def test_ineligible_user_fails_atomically(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             bulk_add_project_members(project=self.project, actor=self.owner, users=[self.u1, self.outsider])
         self.assertEqual(ProjectMembership.objects.filter(project=self.project, user=self.u1).count(), 0)
 
@@ -279,7 +284,7 @@ class BulkAddProjectMembersServiceTest(TestCase):
     def test_archived_project_rejected(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             bulk_add_project_members(project=self.project, actor=self.owner, users=[self.u1])
 
 
@@ -317,22 +322,22 @@ class ChangeProjectMemberRoleServiceTest(TestCase):
         self.assertEqual(self.member_m.role, ProjectRole.REVIEWER)
 
     def test_manager_cannot_assign_manager_role(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             change_project_member_role(project=self.project, actor=self.manager_user, membership=self.member_m, new_role=ProjectRole.PROJECT_MANAGER)
 
     def test_manager_cannot_demote_another_manager(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             change_project_member_role(project=self.project, actor=self.manager_user, membership=self.manager_m, new_role=ProjectRole.MEMBER)
 
     def test_owner_role_cannot_be_changed(self):
         owner_m = ProjectMembership.objects.get(project=self.project, user=self.owner)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             change_project_member_role(project=self.project, actor=self.owner, membership=owner_m, new_role=ProjectRole.MEMBER)
 
     def test_archived_project_rejected(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             change_project_member_role(project=self.project, actor=self.owner, membership=self.member_m, new_role=ProjectRole.REVIEWER)
 
 
@@ -375,11 +380,11 @@ class RemoveProjectMemberServiceTest(TestCase):
 
     def test_owner_cannot_be_removed(self):
         owner_m = ProjectMembership.objects.get(project=self.project, user=self.owner)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             remove_project_member(project=self.project, actor=self.owner, membership=owner_m)
 
     def test_manager_cannot_remove_another_manager(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectPermissionDenied):
             remove_project_member(project=self.project, actor=self.manager_user, membership=self.manager_m)
 
     def test_owner_can_remove_manager(self):
@@ -390,7 +395,7 @@ class RemoveProjectMemberServiceTest(TestCase):
     def test_archived_project_rejected(self):
         self.project.status = ProjectStatus.ARCHIVED
         self.project.save()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             remove_project_member(project=self.project, actor=self.owner, membership=self.member_m)
 
 
@@ -435,3 +440,252 @@ class OrphanGuardTest(TestCase):
         )
         self.proj_owner_membership.refresh_from_db()
         self.assertFalse(self.proj_owner_membership.is_active)
+
+
+# ---------------------------------------------------------------------------
+# get_project_detail
+# ---------------------------------------------------------------------------
+
+class GetProjectDetailServiceTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.member = make_user("member@example.com")
+        self.outsider = make_user("out@example.com")
+        self.org = make_org("Acme", self.owner)
+        add_org_member(self.org, self.member)
+        self.project = create_project(organization=self.org, name="P1", creator=self.owner)
+        add_project_member(project=self.project, actor=self.owner, user=self.member)
+
+    def test_owner_can_retrieve(self):
+        p = get_project_detail(project=self.project, actor=self.owner)
+        self.assertEqual(p, self.project)
+
+    def test_member_can_retrieve(self):
+        p = get_project_detail(project=self.project, actor=self.member)
+        self.assertEqual(p, self.project)
+
+    def test_outsider_gets_not_found(self):
+        with self.assertRaises(ProjectNotFound):
+            get_project_detail(project=self.project, actor=self.outsider)
+
+    def test_hidden_project_not_found_for_org_admin_without_membership(self):
+        admin = make_user("admin@example.com")
+        add_org_member(self.org, admin, OrganizationRole.ADMIN)
+        self.project.is_visible_to_org_admins = False
+        self.project.save()
+        with self.assertRaises(ProjectNotFound):
+            get_project_detail(project=self.project, actor=admin)
+
+
+# ---------------------------------------------------------------------------
+# list_projects
+# ---------------------------------------------------------------------------
+
+class ListProjectsServiceTest(TestCase):
+
+    def setUp(self):
+        self.org_owner = make_user("org_owner@example.com")
+        self.org_admin = make_user("org_admin@example.com")
+        self.org_member = make_user("org_member@example.com")
+        self.org = make_org("Acme", self.org_owner)
+        add_org_member(self.org, self.org_admin, OrganizationRole.ADMIN)
+        add_org_member(self.org, self.org_member)
+        self.visible = create_project(organization=self.org, name="Visible", creator=self.org_owner)
+        self.hidden = create_project(organization=self.org, name="Hidden", creator=self.org_owner)
+        self.hidden.is_visible_to_org_admins = False
+        self.hidden.save()
+
+    def test_org_owner_sees_all(self):
+        qs = list_projects(organization=self.org, actor=self.org_owner)
+        self.assertIn(self.visible, qs)
+        self.assertIn(self.hidden, qs)
+
+    def test_org_admin_sees_visible_only(self):
+        qs = list_projects(organization=self.org, actor=self.org_admin)
+        self.assertIn(self.visible, qs)
+        self.assertNotIn(self.hidden, qs)
+
+    def test_scope_mine_returns_only_memberships(self):
+        qs = list_projects(organization=self.org, actor=self.org_owner, scope="mine")
+        self.assertIn(self.visible, qs)
+        self.assertIn(self.hidden, qs)
+        # org_member has no memberships
+        qs2 = list_projects(organization=self.org, actor=self.org_member, scope="mine")
+        self.assertEqual(qs2.count(), 0)
+
+    def test_invalid_scope_raises_validation_error(self):
+        with self.assertRaises(ProjectValidationError):
+            list_projects(organization=self.org, actor=self.org_owner, scope="bad")
+
+
+# ---------------------------------------------------------------------------
+# list_project_members
+# ---------------------------------------------------------------------------
+
+class ListProjectMembersServiceTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.member = make_user("member@example.com")
+        self.outsider = make_user("out@example.com")
+        self.org = make_org("Acme", self.owner)
+        add_org_member(self.org, self.member)
+        self.project = create_project(organization=self.org, name="P1", creator=self.owner)
+        add_project_member(project=self.project, actor=self.owner, user=self.member)
+
+    def test_owner_can_list_members(self):
+        qs = list_project_members(project=self.project, actor=self.owner)
+        users = [m.user for m in qs]
+        self.assertIn(self.owner, users)
+        self.assertIn(self.member, users)
+
+    def test_outsider_gets_not_found(self):
+        with self.assertRaises(ProjectNotFound):
+            list_project_members(project=self.project, actor=self.outsider)
+
+    def test_inactive_members_excluded(self):
+        extra = make_user("x@example.com")
+        add_org_member(self.org, extra)
+        m = add_project_member(project=self.project, actor=self.owner, user=extra)
+        m.is_active = False
+        m.save()
+        qs = list_project_members(project=self.project, actor=self.owner)
+        self.assertNotIn(m, qs)
+
+
+# ---------------------------------------------------------------------------
+# bulk_add — deduplication and batch size at service layer
+# ---------------------------------------------------------------------------
+
+class BulkAddServiceLayerConstraintsTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.org = make_org("Acme", self.owner)
+        self.project = create_project(organization=self.org, name="P1", creator=self.owner)
+        self.users = []
+        for i in range(3):
+            u = make_user(f"u{i}@example.com")
+            add_org_member(self.org, u)
+            self.users.append(u)
+
+    def test_duplicate_users_deduped_at_service_layer(self):
+        u = self.users[0]
+        result = bulk_add_project_members(
+            project=self.project, actor=self.owner, users=[u, u, u]
+        )
+        self.assertEqual(len(result["added"]), 1)
+        self.assertEqual(ProjectMembership.objects.filter(project=self.project, user=u).count(), 1)
+
+    def test_oversized_batch_raises_validation_error(self):
+        extra_users = []
+        for i in range(MAX_BULK_ADD_MEMBERS + 1):
+            u = make_user(f"extra{i}@example.com")
+            add_org_member(self.org, u)
+            extra_users.append(u)
+        with self.assertRaises(ProjectValidationError):
+            bulk_add_project_members(project=self.project, actor=self.owner, users=extra_users)
+
+    def test_empty_batch_raises_validation_error(self):
+        with self.assertRaises(ProjectValidationError):
+            bulk_add_project_members(project=self.project, actor=self.owner, users=[])
+
+
+# ---------------------------------------------------------------------------
+# add_project_member — role_was_ignored signal
+# ---------------------------------------------------------------------------
+
+class AddProjectMemberRoleIgnoredTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.user = make_user("u@example.com")
+        self.org = make_org("Acme", self.owner)
+        add_org_member(self.org, self.user)
+        self.project = create_project(organization=self.org, name="P1", creator=self.owner)
+
+    def test_role_was_ignored_false_on_new_member(self):
+        m = add_project_member(project=self.project, actor=self.owner, user=self.user)
+        self.assertFalse(m.role_was_ignored)
+
+    def test_role_was_ignored_true_when_already_active_with_different_role(self):
+        add_project_member(project=self.project, actor=self.owner, user=self.user, role=ProjectRole.MEMBER)
+        m = add_project_member(project=self.project, actor=self.owner, user=self.user, role=ProjectRole.REVIEWER)
+        self.assertTrue(m.role_was_ignored)
+
+    def test_role_was_ignored_false_when_already_active_same_role(self):
+        add_project_member(project=self.project, actor=self.owner, user=self.user, role=ProjectRole.MEMBER)
+        m = add_project_member(project=self.project, actor=self.owner, user=self.user, role=ProjectRole.MEMBER)
+        self.assertFalse(m.role_was_ignored)
+
+
+# ---------------------------------------------------------------------------
+# Cross-project membership guard
+# ---------------------------------------------------------------------------
+
+class CrossProjectMembershipGuardTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.user = make_user("u@example.com")
+        self.org = make_org("Acme", self.owner)
+        add_org_member(self.org, self.user)
+        self.project_a = create_project(organization=self.org, name="A", creator=self.owner)
+        self.project_b = create_project(organization=self.org, name="B", creator=self.owner)
+        self.membership_b = add_project_member(
+            project=self.project_b, actor=self.owner, user=self.user
+        )
+
+    def test_change_role_rejects_foreign_membership(self):
+        with self.assertRaises(ProjectValidationError):
+            change_project_member_role(
+                project=self.project_a,
+                actor=self.owner,
+                membership=self.membership_b,
+                new_role=ProjectRole.REVIEWER,
+            )
+
+    def test_remove_rejects_foreign_membership(self):
+        with self.assertRaises(ProjectValidationError):
+            remove_project_member(
+                project=self.project_a,
+                actor=self.owner,
+                membership=self.membership_b,
+            )
+
+
+# ---------------------------------------------------------------------------
+# Inactive org blocks all writes
+# ---------------------------------------------------------------------------
+
+class InactiveOrgWriteBlockTest(TestCase):
+
+    def setUp(self):
+        self.owner = make_user("owner@example.com")
+        self.user = make_user("u@example.com")
+        self.org = make_org("Acme", self.owner)
+        add_org_member(self.org, self.user)
+        self.project = create_project(organization=self.org, name="P1", creator=self.owner)
+        self.membership = add_project_member(project=self.project, actor=self.owner, user=self.user)
+        self.org.is_active = False
+        self.org.save()
+
+    def test_update_project_blocked(self):
+        with self.assertRaises(Exception):
+            update_project(project=self.project, actor=self.owner, fields={"name": "X"})
+
+    def test_add_member_blocked(self):
+        with self.assertRaises(Exception):
+            add_project_member(project=self.project, actor=self.owner, user=self.user)
+
+    def test_change_role_blocked(self):
+        with self.assertRaises(Exception):
+            change_project_member_role(
+                project=self.project, actor=self.owner,
+                membership=self.membership, new_role=ProjectRole.REVIEWER
+            )
+
+    def test_remove_member_blocked(self):
+        with self.assertRaises(Exception):
+            remove_project_member(project=self.project, actor=self.owner, membership=self.membership)

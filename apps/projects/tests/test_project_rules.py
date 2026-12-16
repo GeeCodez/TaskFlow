@@ -5,6 +5,7 @@ from apps.organizations.models import Organization, OrganizationMembership, Orga
 from apps.organizations.services.organization_services import create_organization
 from apps.projects.models import Project, ProjectMembership, ProjectRole, ProjectStatus
 from apps.organizations.utils import get_active_org_membership, require_active_org_member
+from apps.projects.exceptions import ProjectValidationError
 from apps.projects.rules import (
     can_assign_manager_role,
     can_manage_members,
@@ -211,7 +212,7 @@ class ProjectQuerysetTest(TestCase):
         self.assertNotIn(self.hidden, qs)
 
     def test_invalid_scope_raises(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ProjectValidationError):
             project_queryset_for_user(self.org, self.org_owner, scope="bad")
 
     def test_non_member_gets_empty_queryset(self):
