@@ -158,7 +158,7 @@ class MemberDetailView(_MembershipViewMixin, generics.RetrieveUpdateDestroyAPIVi
         ).select_related("user")
 
     def perform_update(self, serializer):
-        new_role = serializer.validated_data.get("role", serializer.instance.role)
+        new_role = serializer.validated_data.get("role")
         if new_role is None:
             raise ValidationError({"role": "This field is required."})
         org = self._get_organization()

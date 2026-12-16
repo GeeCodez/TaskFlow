@@ -32,8 +32,8 @@ members, and tasks support a submission-and-review workflow.
 
 ## Project Status
 
-Under active development. User management and authentication are in place;
-organizations, projects, tasks, and review workflows are next.
+Under active development. User management, authentication, and the full
+organization module are complete. Projects, tasks, and review workflows are next.
 
 ## Repository Layout
 
@@ -41,5 +41,41 @@ organizations, projects, tasks, and review workflows are next.
 ├── manage.py
 ├── config/          # Django project settings & URL configuration
 └── apps/
-    └── accounts/    # Users, registration, and authentication
+    ├── accounts/    # Users, registration, and authentication
+    └── organizations/  # Organizations, membership, roles
 ```
+
+## API Endpoints
+
+### Authentication
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | `/api/auth/register/` | Register a new user |
+| POST | `/api/auth/login/` | Obtain JWT token pair |
+| POST | `/api/auth/token/refresh/` | Refresh access token |
+| POST | `/api/auth/token/blacklist/` | Blacklist a token (logout) |
+| GET / PATCH | `/api/auth/me/` | Retrieve or update current user |
+| POST | `/api/auth/password/change/` | Change password |
+
+### Organizations
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/organizations/` | List the authenticated user's active organizations |
+| POST | `/api/organizations/` | Create an organization (creator becomes OWNER) |
+| GET | `/api/organizations/{id}/` | Retrieve organization details (active members only) |
+| PATCH | `/api/organizations/{id}/` | Update organization name or description (OWNER or ADMIN) |
+| DELETE | `/api/organizations/{id}/` | Soft-deactivate the organization (OWNER only) |
+
+### Organization Membership
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/organizations/{id}/members/` | List active members; OWNER/ADMIN see extra fields |
+| POST | `/api/organizations/{id}/members/` | Add a member (OWNER or ADMIN) |
+| GET | `/api/organizations/{id}/members/{membership_id}/` | Retrieve a membership (visibility rules apply) |
+| PATCH | `/api/organizations/{id}/members/{membership_id}/` | Change a member's role (OWNER or ADMIN) |
+| DELETE | `/api/organizations/{id}/members/{membership_id}/` | Remove a member — soft delete (OWNER or ADMIN) |
+| POST | `/api/organizations/{id}/leave/` | Leave the organization (any active member) |
+| POST | `/api/organizations/{id}/transfer-ownership/` | Transfer OWNER role to an existing active member |
