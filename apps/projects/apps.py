@@ -2,4 +2,5 @@ from django.apps import AppConfig
 
 
 class ProjectsConfig(AppConfig):
-    name = 'projects'
+    name = "apps.projects"
+    default_auto_field = "django.db.models.BigAutoField"
