@@ -1,7 +1,7 @@
 from django.db import transaction
 
 from apps.organizations.models import Organization, OrganizationMembership, OrganizationRole
-from apps.organizations.utils import get_active_membership
+from apps.organizations.utils import get_active_membership, require_active_organization
 
 ADMIN_ROLES = (OrganizationRole.OWNER, OrganizationRole.ADMIN)
 
@@ -9,8 +9,7 @@ ADMIN_ROLES = (OrganizationRole.OWNER, OrganizationRole.ADMIN)
 # Helpers
 
 def _require_active_org(organization):
-    if not organization.is_active:
-        raise ValueError("This organization is no longer active.")
+    require_active_organization(organization)
 
 
 def _active_owner_count(organization):
@@ -87,6 +86,20 @@ def add_organization_member(*, organization, user, role=OrganizationRole.MEMBER)
     )
 
 
+def _check_orphan_guard(organization, user):
+    """Raise if the target delete user owns any non-archived project in this organization."""
+    from apps.projects.models import Project, ProjectStatus
+    blocking = Project.objects.filter(
+        organization=organization,
+        owner=user,
+    ).exclude(status=ProjectStatus.ARCHIVED).values("id", "name")
+    if blocking.exists():
+        names = ", ".join(p["name"] for p in blocking)
+        raise ValueError(
+            f"Cannot remove this member because they own active project(s): {names}."
+        )
+
+
 def remove_organization_member(*, organization, actor, target_membership) -> OrganizationMembership:
     """Deactivate a membership. Protects owners and enforces actor role rules."""
     _require_active_org(organization)
@@ -107,6 +120,7 @@ def remove_organization_member(*, organization, actor, target_membership) -> Org
     ):
         raise ValueError("You do not have permission to remove another admin.")
 
+    _check_orphan_guard(organization, target_membership.user)
     target_membership.is_active = False
     target_membership.save(update_fields=["is_active"])
     return target_membership
@@ -123,6 +137,7 @@ def leave_organization(*, organization, user) -> OrganizationMembership:
     if membership.role == OrganizationRole.OWNER and _active_owner_count(organization) <= 1:
         raise ValueError("You cannot leave because you are the only owner of this organization.")
 
+    _check_orphan_guard(organization, user)
     membership.is_active = False
     membership.save(update_fields=["is_active"])
     return membership
