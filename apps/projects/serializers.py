@@ -1,11 +1,11 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
-from apps.projects.services import BULK_ADD_MAX
+from apps.projects.rules import MAX_BULK_ADD_MEMBERS
 from .models import Project, ProjectMembership, ProjectRole, ProjectStatus
 
 User = get_user_model()
 
-BULK_ADD_MAX = BULK_ADD_MAX  # using the same constant from services for consistency
+BULK_ADD_MAX = MAX_BULK_ADD_MEMBERS
 
 
 def _validate_project_name(value, organization_id, exclude_id=None):
@@ -29,18 +29,21 @@ class ProjectMemberUserSerializer(serializers.ModelSerializer):
 
 class ProjectReadSerializer(serializers.ModelSerializer):
     owner = ProjectMemberUserSerializer(read_only=True)
+    created_by = ProjectMemberUserSerializer(read_only=True)
 
     class Meta:
         model = Project
         fields = (
             "id", "organization", "name", "description", "status",
-            "is_visible_to_org_admins", "owner",
+            "is_visible_to_org_admins", "created_by", "owner",
             "created_at", "updated_at",
         )
         read_only_fields = fields
 
 
 class ProjectCreateSerializer(serializers.ModelSerializer):
+    description = serializers.CharField(required=False, allow_blank=True, default="")
+
     class Meta:
         model = Project
         fields = ("name", "description")

@@ -79,3 +79,22 @@ organization module are complete. Projects, tasks, and review workflows are next
 | DELETE | `/api/organizations/{id}/members/{membership_id}/` | Remove a member — soft delete (OWNER or ADMIN) |
 | POST | `/api/organizations/{id}/leave/` | Leave the organization (any active member) |
 | POST | `/api/organizations/{id}/transfer-ownership/` | Transfer OWNER role to an existing active member |
+
+### Projects
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/organizations/{organization_id}/projects/?scope=all|mine` | List projects visible to the requester |
+| POST | `/api/organizations/{organization_id}/projects/` | Create a project (Organization OWNER or ADMIN) |
+| GET | `/api/organizations/{organization_id}/projects/{project_id}/` | Retrieve a visible project |
+| PATCH | `/api/organizations/{organization_id}/projects/{project_id}/` | Update project fields with owner/manager field-level authorization |
+
+### Project Membership
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/api/organizations/{organization_id}/projects/{project_id}/members/` | List active project members |
+| POST | `/api/organizations/{organization_id}/projects/{project_id}/members/` | Add one active organization member |
+| POST | `/api/organizations/{organization_id}/projects/{project_id}/members/bulk/` | Add up to 20 members atomically |
+| PATCH | `/api/organizations/{organization_id}/projects/{project_id}/members/{membership_id}/` | Change a member role |
+| DELETE | `/api/organizations/{organization_id}/projects/{project_id}/members/{membership_id}/` | Soft-remove a project member |

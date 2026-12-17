@@ -10,25 +10,13 @@ from .rules import (
     can_manage_members,
     can_view_project,
     get_active_org_membership,
-    get_active_project_membership,
     is_project_owner,
     is_project_manager,
-    project_queryset_for_user,
     require_active_org_member,
     require_project_membership,
+    _require_not_archived,
+    MAX_BULK_ADD_MEMBERS
 )
-
-MAX_BULK_ADD_MEMBERS = 20
-
-
-def _require_active_org(organization):
-    require_active_organization(organization)
-
-
-def _require_not_archived(project):
-    if project.status == ProjectStatus.ARCHIVED:
-        raise ProjectValidationError("This project is archived and cannot be modified.")
-
 
 # ---------------------------------------------------------------------------
 # Project operations
@@ -36,7 +24,7 @@ def _require_not_archived(project):
 
 @transaction.atomic
 def create_project(*, organization, name, description="", creator):
-    _require_active_org(organization)
+    require_active_organization(organization)
 
     org_membership = get_active_org_membership(organization, creator)
     if org_membership is None:
@@ -65,6 +53,33 @@ def get_project_detail(*, project, actor):
         raise ProjectNotFound("Project not found.")
     return project
 
+def project_queryset_for_user(organization, user, scope="all"):
+    """
+    scope='all'  — everything the user can see per the visibility matrix.
+    scope='mine' — only projects where the user has an active membership.
+    """
+    if scope not in ("all", "mine"):
+        raise ProjectValidationError("scope must be 'all' or 'mine'.")
+
+    org_membership = get_active_org_membership(organization, user)
+    if org_membership is None:
+        return Project.objects.none()
+
+    base = Project.objects.filter(organization=organization)
+    member_ids = ProjectMembership.objects.filter(
+        user=user, is_active=True, project__organization=organization
+    ).values_list("project_id", flat=True)
+
+    if scope == "mine":
+        return base.filter(id__in=member_ids)
+
+    if org_membership.role == OrganizationRole.OWNER:
+        return base
+
+    if org_membership.role == OrganizationRole.ADMIN:
+        return base.filter(Q(is_visible_to_org_admins=True) | Q(id__in=member_ids))
+
+    return base.filter(id__in=member_ids)
 
 def list_projects(*, organization, actor, scope="all"):
     try:
@@ -77,7 +92,7 @@ def update_project(*, project, actor, fields):
     if not fields:
         return project
 
-    _require_active_org(project.organization)
+    require_active_organization(project.organization)
 
     owner = is_project_owner(project, actor)
     manager = is_project_manager(project, actor)
@@ -147,7 +162,7 @@ def list_project_members(*, project, actor):
 
 @transaction.atomic
 def add_project_member(*, project, actor, user, role=ProjectRole.MEMBER):
-    _require_active_org(project.organization)
+    require_active_organization(project.organization)
     _require_not_archived(project)
 
     if not can_manage_members(project, actor):
@@ -166,7 +181,7 @@ def add_project_member(*, project, actor, user, role=ProjectRole.MEMBER):
 
 @transaction.atomic
 def bulk_add_project_members(*, project, actor, users, role=ProjectRole.MEMBER):
-    _require_active_org(project.organization)
+    require_active_organization(project.organization)
     _require_not_archived(project)
 
     if not can_manage_members(project, actor):
@@ -209,7 +224,7 @@ def bulk_add_project_members(*, project, actor, users, role=ProjectRole.MEMBER):
 
 
 def change_project_member_role(*, project, actor, membership, new_role):
-    _require_active_org(project.organization)
+    require_active_organization(project.organization)
     _require_not_archived(project)
 
     require_project_membership(project, membership)
@@ -235,7 +250,7 @@ def change_project_member_role(*, project, actor, membership, new_role):
 
 
 def remove_project_member(*, project, actor, membership):
-    _require_active_org(project.organization)
+    require_active_organization(project.organization)
     _require_not_archived(project)
 
     require_project_membership(project, membership)
