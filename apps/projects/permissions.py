@@ -24,6 +24,7 @@ class CanViewProject(ProjectPermissionMixin, BasePermission):
         if not request.user or not request.user.is_authenticated:
             return False
         self._get_project(request, view)
+        # can view project is already checked in get_accessible_project, so we can just return True here
         return True
 
 

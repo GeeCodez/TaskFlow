@@ -13,8 +13,8 @@ from apps.projects.rules import (
     get_active_project_membership,
     is_project_manager,
     is_project_owner,
-    project_queryset_for_user,
 )
+from apps.projects.services import project_queryset_for_user
 
 
 def make_user(email):

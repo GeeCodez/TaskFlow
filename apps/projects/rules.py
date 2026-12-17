@@ -1,5 +1,3 @@
-from django.db.models import Q
-
 from apps.organizations.models import OrganizationMembership, OrganizationRole
 from apps.organizations.utils import get_active_org_membership, require_active_org_member
 
