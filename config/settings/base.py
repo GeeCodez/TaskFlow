@@ -24,6 +24,7 @@ INSTALLED_APPS = [
     'apps.projects',
     'apps.accounts',
     'apps.organizations',
+    'apps.tasks',
 ]
 
 MIDDLEWARE = [
