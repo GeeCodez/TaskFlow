@@ -2,21 +2,29 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.projects.rules import get_active_project_membership, is_project_manager
+from apps.projects.rules import get_active_project_membership
 from apps.projects.models import ProjectRole
 
 from .exceptions import TaskNotFound, TaskPermissionDenied, TaskValidationError
 from .models import Task, TaskAssignment, TaskSubmission, TaskStatus, SubmissionStatus
-from .rules import is_active_assignee, is_task_completed
+from .rules import can_view_submissions, is_active_assignee, is_task_completed
+
+
+# Helper functions
+
+def _require_membership(task, actor):
+    """Check actor is an active project member. Returns membership or raises TaskNotFound."""
+    membership = get_active_project_membership(task.project, actor)
+    if membership is None:
+        raise TaskNotFound("Task not found.")
+    return membership
 
 
 # Task operations
 
 def get_task_detail(*, task, actor):
     """Get task detail if actor can see the project."""
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
+    _require_membership(task, actor)
     return task
 
 
@@ -33,14 +41,12 @@ def update_task(*, task, actor, fields):
     if not fields:
         return task
 
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be modified.")
 
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
-
-    if not is_project_manager(task.project, actor):
+    if membership.role != ProjectRole.PROJECT_MANAGER:
         raise TaskPermissionDenied("You do not have permission to update this task.")
 
     update_fields = []
@@ -66,16 +72,13 @@ def update_task(*, task, actor, fields):
 
 def delete_task(*, task, actor):
     """Delete a task (hard delete)."""
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be deleted.")
-
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
-
-    if not is_project_manager(task.project, actor):
+    if membership.role != ProjectRole.PROJECT_MANAGER:
         raise TaskPermissionDenied("You do not have permission to delete this task.")
-
+    
     task.delete()
 
 
@@ -89,14 +92,12 @@ def _get_assignment(*, task, user):
 @transaction.atomic
 def assign_collaborator(*, task, actor, user_id):
     """Assign a user to a task. Creates or reactivates the assignment."""
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be modified.")
 
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
-
-    if not is_project_manager(task.project, actor):
+    if membership.role != ProjectRole.PROJECT_MANAGER:
         raise TaskPermissionDenied("You do not have permission to assign collaborators.")
 
     # Validate candidate is an active project member
@@ -136,16 +137,13 @@ def assign_collaborator(*, task, actor, user_id):
 @transaction.atomic
 def remove_collaborator(*, task, actor, user_id):
     """Soft-remove a collaborator from a task."""
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be modified.")
 
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
-
-    if not is_project_manager(task.project, actor):
+    if membership.role != ProjectRole.PROJECT_MANAGER:
         raise TaskPermissionDenied("You do not have permission to remove collaborators.")
-
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
@@ -166,15 +164,23 @@ def remove_collaborator(*, task, actor, user_id):
 
 # Submission operations
 
+def list_submissions(*, task, actor):
+    """List submissions for a task, respecting visibility rules."""
+    _require_membership(task, actor)
+    if not can_view_submissions(task, actor):
+        raise TaskPermissionDenied("You do not have permission to view these submissions.")
+    return task.submissions.select_related(
+        "submitted_by", "reviewed_by"
+    ).order_by("-submitted_at", "-id")
+
+
 @transaction.atomic
 def submit_task(*, task, actor, link_to_task, description=""):
     """Submit work for a task. Creates submission and moves task to IN_REVIEW."""
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be modified.")
-
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
 
     if not is_active_assignee(task, actor):
         raise TaskPermissionDenied("You are not assigned to this task.")
@@ -199,12 +205,10 @@ def submit_task(*, task, actor, link_to_task, description=""):
 @transaction.atomic
 def review_task(*, task, actor, decision, review_comment=""):
     """Review the latest submission. Approve or reject, updating task status."""
+    membership = _require_membership(task, actor)
+
     if is_task_completed(task):
         raise TaskPermissionDenied("This task is completed and cannot be modified.")
-
-    membership = get_active_project_membership(task.project, actor)
-    if membership is None:
-        raise TaskNotFound("Task not found.")
 
     # Only PM or REVIEWER can review
     if membership.role not in (ProjectRole.PROJECT_MANAGER, ProjectRole.REVIEWER):
@@ -223,7 +227,7 @@ def review_task(*, task, actor, decision, review_comment=""):
         raise TaskPermissionDenied("You cannot review your own submission.")
 
     # Validate rejection comment
-    if decision == SubmissionStatus.REJECTED and not review_comment:
+    if decision == SubmissionStatus.REJECTED and (not review_comment or not review_comment.strip()):
         raise TaskValidationError("A review comment is required when rejecting.")
 
     # Update submission and task status atomically
